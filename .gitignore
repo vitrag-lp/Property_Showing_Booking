@@ -1,0 +1,28 @@
+# Build output
+bin/
+obj/
+TestResults/
+*.trx
+*.coverage
+coverage/
+*.nupkg
+*.snupkg
+
+# IDE
+.vs/
+.idea/
+*.user
+*.suo
+*.DotSettings.user
+
+# Secrets and local environment
+.env
+.env.*
+!.env.example
+
+# Load test artifacts
+load-tests/results/
+
+# OS
+.DS_Store
+Thumbs.db

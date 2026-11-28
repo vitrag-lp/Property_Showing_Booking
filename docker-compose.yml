@@ -1,0 +1,127 @@
+name: property-showing-booking
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    command:
+      - postgres
+      - -c
+      - max_connections=${POSTGRES_MAX_CONNECTIONS:-300}
+      - -c
+      - shared_buffers=256MB
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB}
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    networks:
+      - backend
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command:
+      - redis-server
+      - --appendonly
+      - "yes"
+      - --maxmemory
+      - 512mb
+      - --maxmemory-policy
+      - allkeys-lru
+    ports:
+      - "${REDIS_PORT:-6379}:6379"
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    networks:
+      - backend
+
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      ASPNETCORE_ENVIRONMENT: Production
+      ConnectionStrings__Postgres: "Host=postgres;Port=5432;Database=${POSTGRES_DB};Username=${POSTGRES_USER};Password=${POSTGRES_PASSWORD};Maximum Pool Size=${DB_POOL_SIZE:-64};Minimum Pool Size=${DB_MIN_POOL_SIZE:-10};Timeout=15;Command Timeout=30;No Reset On Close=true"
+      Database__AutoMigrate: "true"
+      Database__ContextPoolSize: "${DB_CONTEXT_POOL_SIZE:-512}"
+      Redis__Enabled: "true"
+      Redis__ConnectionString: "redis:6379"
+      Redis__InstanceName: "psb:"
+      RateLimiting__Enabled: "${RATE_LIMITING_ENABLED:-true}"
+      Security__AuthEnabled: "${AUTH_ENABLED:-false}"
+      Security__AllowClientActorFallback: "${ALLOW_CLIENT_ACTOR_FALLBACK:-true}"
+      Swagger__Enabled: "${SWAGGER_ENABLED:-true}"
+      Api__UseHttpsRedirection: "false"
+      Cors__AllowedOrigins__0: "${CORS_ORIGIN:-http://localhost:3000}"
+      DOTNET_gcServer: "1"
+    expose:
+      - "8080"
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8080/health/ready || exit 1"]
+      interval: 10s
+      timeout: 3s
+      retries: 12
+      start_period: 25s
+    networks:
+      - backend
+
+  gateway:
+    image: nginx:1.27-alpine
+    restart: unless-stopped
+    depends_on:
+      api:
+        condition: service_healthy
+    ports:
+      - "${API_PORT:-8080}:80"
+    volumes:
+      - ./deploy/nginx.conf:/etc/nginx/nginx.conf:ro
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1/health/live >/dev/null || exit 1"]
+      interval: 10s
+      timeout: 3s
+      retries: 10
+    networks:
+      - backend
+
+  k6:
+    image: grafana/k6:0.54.0
+    profiles: ["loadtest"]
+    depends_on:
+      gateway:
+        condition: service_healthy
+    environment:
+      BASE_URL: http://gateway
+    volumes:
+      - ./load-tests:/scripts:ro
+    entrypoint: ["k6"]
+    command: ["run", "/scripts/read-heavy.js"]
+    networks:
+      - backend
+
+volumes:
+  postgres-data:
+  redis-data:
+
+networks:
+  backend:
+    driver: bridge
